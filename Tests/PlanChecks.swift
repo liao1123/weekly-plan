@@ -194,6 +194,43 @@ struct QA {
         let afterBothToggles = try sharedDisk.read()
         precondition(afterBothToggles[day][0].isDone)
 
-        print("PASS: calendar, legacy plans, deadlines, ideas, and multi-instance saves")
+        try verifyIdeaOrdering(in: folder)
+        print("PASS: calendar, legacy plans, deadlines, Idea ordering, and multi-instance saves")
+    }
+
+    private static func verifyIdeaOrdering(in folder: URL) throws {
+        let disk = PlanDisk(file: folder.appending(path: "idea-order.json"))
+        let first = PlanIdea(title: "第一条待验证")
+        var testing = PlanIdea(title: "正在验证")
+        testing.status = .testing
+        let second = PlanIdea(title: "第二条待验证")
+        var verified = PlanIdea(title: "已完成验证")
+        verified.status = .verified
+        var existing = Plan()
+        existing.ideaItems = [first, testing, second, verified]
+        try disk.write(existing)
+        let board = PlanStore(disk: { disk })
+
+        precondition(board.moveIdea(first.id, to: second.id, matching: .pending))
+        let reloaded = PlanStore(disk: { disk })
+        precondition(reloaded.plan.ideaItems == [second, testing, first, verified])
+        precondition(!board.moveIdea(first.id, to: testing.id, matching: .pending))
+        precondition(!board.moveIdea(first.id, to: first.id))
+
+        precondition(board.moveIdea(verified.id, to: second.id))
+        precondition(board.plan.ideaItems == [verified, second, testing, first])
+        precondition(board.moveIdea(verified.id, to: first.id))
+        precondition(board.plan.ideaItems == [second, testing, first, verified])
+
+        var edited = testing
+        edited.verificationPlan = "记录了新的验证步骤"
+        precondition(reloaded.saveIdea(edited, replacing: testing))
+        precondition(board.moveIdea(second.id, to: verified.id))
+        let afterMove = try disk.read()
+        precondition(afterMove.ideaItems == [edited, first, verified, second])
+
+        precondition(reloaded.removeIdea(second.id))
+        precondition(!board.moveIdea(verified.id, to: second.id))
+        precondition(board.plan.ideaItems == [edited, first, verified])
     }
 }
