@@ -8,6 +8,10 @@ struct IdeaBoard: View {
     @State private var capture = ""
     @State private var filter: IdeaStatus?
     @State private var editing: PlanIdea?
+    @State private var rowFrames: [UUID: CGRect] = [:]
+    @State private var viewportSize: CGSize = .zero
+    @GestureState private var dropTarget: UUID?
+    @Namespace private var listSpace
 
     private var palette: BoardPalette { BoardPalette(dark: scheme == .dark) }
 
@@ -106,12 +110,59 @@ struct IdeaBoard: View {
                 LazyVStack(spacing: 0) {
                     ForEach(ideas) { idea in
                         if idea.id != ideas.first?.id { Divider() }
-                        ideaRow(idea)
+                        if ideas.count > 1, store.isReady {
+                            reorderableRow(idea)
+                        } else {
+                            ideaRow(idea)
+                        }
                     }
                 }
                 .modifier(BoardCard(palette: palette))
             }
         }
+        .coordinateSpace(.named(listSpace))
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewportSize = $0 }
+    }
+
+    private func reorderableRow(_ idea: PlanIdea) -> some View {
+        HStack(spacing: 0) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(palette.muted)
+                .frame(width: 28, height: 32)
+                .contentShape(Rectangle())
+                .gesture(reorderGesture(for: idea.id))
+                .help("拖动调整优先级")
+                .accessibilityLabel("拖动调整优先级")
+                .padding(.leading, 6)
+
+            ideaRow(idea)
+        }
+        .background(dropTarget == idea.id ? palette.blueWash : Color.clear)
+        .onGeometryChange(for: CGRect.self, of: { [listSpace] geometry in
+            geometry.frame(in: .named(listSpace))
+        }) { frame in
+            rowFrames[idea.id] = frame
+        }
+        .onDisappear { rowFrames.removeValue(forKey: idea.id) }
+    }
+
+    private func reorderGesture(for id: UUID) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(listSpace))
+            .updating($dropTarget) { value, target, _ in
+                target = destination(at: value.location, dragging: id)
+            }
+            .onEnded { value in
+                guard let target = destination(at: value.location, dragging: id) else { return }
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    _ = store.moveIdea(id, to: target, matching: filter)
+                }
+            }
+    }
+
+    private func destination(at location: CGPoint, dragging id: UUID) -> UUID? {
+        guard CGRect(origin: .zero, size: viewportSize).contains(location) else { return nil }
+        return rowFrames.first { $0.key != id && $0.value.contains(location) }?.key
     }
 
     private func ideaRow(_ idea: PlanIdea) -> some View {

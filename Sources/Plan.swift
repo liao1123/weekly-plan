@@ -295,6 +295,30 @@ final class PlanStore: ObservableObject {
         return save { $0.ideaItems.append(idea) }
     }
 
+    func moveIdea(_ id: UUID, to targetID: UUID, matching status: IdeaStatus? = nil) -> Bool {
+        guard id != targetID else { return false }
+
+        var moved = false
+        let saved = save { plan in
+            var items = plan.ideaItems
+            let slots = items.indices.filter { status == nil || items[$0].status == status }
+            var matchingIdeas = slots.map { items[$0] }
+            guard let source = matchingIdeas.firstIndex(where: { $0.id == id }),
+                  let target = matchingIdeas.firstIndex(where: { $0.id == targetID }) else { return }
+
+            // The board displays this array in reverse, so the original target index
+            // puts the dragged idea in the target row's visible position in either direction.
+            let idea = matchingIdeas.remove(at: source)
+            matchingIdeas.insert(idea, at: target)
+            for (slot, item) in zip(slots, matchingIdeas) {
+                items[slot] = item
+            }
+            plan.ideaItems = items
+            moved = true
+        }
+        return saved && moved
+    }
+
     func saveIdea(_ idea: PlanIdea, replacing original: PlanIdea) -> Bool {
         var updated = idea
         updated.title = idea.title.trimmingCharacters(in: .whitespacesAndNewlines)
