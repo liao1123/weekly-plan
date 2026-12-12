@@ -3,54 +3,48 @@ import SwiftUI
 struct DeadlineBoard: View {
     @ObservedObject var store: PlanStore
     let palette: BoardPalette
-
+    let isActive: Bool
     @State private var draft: DeadlineDraft?
-    private let columns = [GridItem(.adaptive(minimum: 240), spacing: 14, alignment: .top)]
+    @State private var filter: DeadlineFilter = .all
+    private let columns = [GridItem(.adaptive(minimum: 235), spacing: 12, alignment: .top)]
 
     var body: some View {
-        let deadlines = store.plan.orderedDeadlines
+        let all = store.plan.orderedDeadlines
+        let deadlines = all.filter(filter.includes)
         return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                if !deadlines.isEmpty {
-                    Text("共 \(deadlines.count) 项")
-                        .font(.system(size: 13, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.muted)
-                }
-                Spacer()
-                addButton
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 9)
-
-            if let message = store.errorMessage {
-                HStack {
-                    Label(message, systemImage: "exclamationmark.circle")
-                    Spacer()
-                    if !store.isReady {
-                        Button("重试", action: store.load)
-                            .buttonStyle(.plain)
-                            .fontWeight(.semibold)
+            HStack(spacing: 3) {
+                ForEach(DeadlineFilter.allCases, id: \.self) { item in
+                    BoardFilterButton(label: item.rawValue, selected: filter == item, palette: palette) {
+                        filter = item
                     }
                 }
-                .font(.system(size: 13))
-                .foregroundStyle(palette.warning)
-                .padding(.horizontal, 18)
+                Spacer()
+                Text("\(deadlines.count) 项")
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.muted)
+                    .padding(.trailing, 7)
+                BoardAddButton(label: "添加 DDL", palette: palette) { open() }
+                    .disabled(!store.isReady)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+
+            if store.errorMessage != nil {
+                BoardError(store: store, palette: palette)
+                    .padding(.horizontal, 18)
             }
 
             if deadlines.isEmpty, store.isReady {
-                Text("暂无截止事项")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.muted)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
+                BoardEmptyState(icon: "clock", message: filter.emptyMessage, palette: palette)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 14) {
+                    LazyVGrid(columns: columns, spacing: 12) {
                         ForEach(deadlines) { deadline in
                             DeadlineCard(
                                 deadline: deadline,
                                 palette: palette,
+                                isActive: isActive,
                                 edit: { open(deadline) },
                                 toggle: { store.toggleDeadline(deadline.id) }
                             )
@@ -66,7 +60,10 @@ struct DeadlineBoard: View {
         .background(palette.canvas)
         .sheet(item: $draft) { presented in
             VStack(alignment: .leading, spacing: 12) {
-                DeadlineForm(draft: presented, store: store, palette: palette) { draft = nil }
+                DeadlineForm(draft: presented, store: store, palette: palette) { added in
+                    if added && filter == .completed { filter = .all }
+                    draft = nil
+                }
                 if let message = store.errorMessage {
                     Text(message)
                         .font(.system(size: 12))
@@ -79,27 +76,10 @@ struct DeadlineBoard: View {
         }
     }
 
-    private var addButton: some View {
-        Button {
-            open()
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                .frame(width: 32, height: 32)
-                .background(palette.blueWash, in: RoundedRectangle(cornerRadius: 7))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!store.isReady)
-        .accessibilityLabel("添加 DDL")
-        .help("添加 DDL")
-    }
-
     private func open(_ deadline: PlanDeadline? = nil) {
         let nextHour = Calendar.current.date(byAdding: .hour, value: 1, to: .now) ?? .now
         draft = DeadlineDraft(
-            deadlineID: deadline?.id,
+            original: deadline,
             title: deadline?.title ?? "",
             dueAt: deadline?.dueAt ?? nextHour,
             showsCountdown: deadline?.showsCountdown ?? true,
@@ -108,18 +88,43 @@ struct DeadlineBoard: View {
     }
 }
 
+private enum DeadlineFilter: String, CaseIterable {
+    case all = "全部"
+    case pending = "待完成"
+    case completed = "已完成"
+
+    func includes(_ deadline: PlanDeadline) -> Bool {
+        switch self {
+        case .all: true
+        case .pending: !deadline.isDone
+        case .completed: deadline.isDone
+        }
+    }
+
+    var emptyMessage: String {
+        switch self {
+        case .all: "点「＋」添加截止事项"
+        case .pending: "暂无待完成的事项"
+        case .completed: "暂无已完成的事项"
+        }
+    }
+}
+
 private struct DeadlineCard: View {
+    @Environment(\.readingStyle) private var reading
     let deadline: PlanDeadline
     let palette: BoardPalette
+    let isActive: Bool
     let edit: () -> Void
     let toggle: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Button(action: edit) {
                     Text(deadline.title)
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.system(size: reading.size + 4, weight: .semibold))
+                        .lineSpacing(reading.lineGap - 1)
                         .foregroundStyle(deadline.isDone ? palette.muted : palette.ink)
                         .strikethrough(deadline.isDone)
                         .lineLimit(3)
@@ -156,12 +161,12 @@ private struct DeadlineCard: View {
                 }
                 .buttonStyle(.plain)
             }
-            .frame(height: 82, alignment: .top)
+            .frame(height: (reading.size + 4) * 3.9 + (reading.lineGap - 1) * 2, alignment: .top)
 
             Rectangle().fill(palette.line).frame(height: 1)
 
             Text(deadline.dateLabel)
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: reading.size - 1))
                 .monospacedDigit()
                 .foregroundStyle(palette.muted)
                 .lineLimit(1)
@@ -170,7 +175,15 @@ private struct DeadlineCard: View {
                 .accessibilityLabel("截止时间 \(deadline.dateLabel)")
 
             Group {
-                if deadline.showsCountdown && !deadline.isDone {
+                if deadline.isDone {
+                    Label("已完成", systemImage: "checkmark.circle")
+                        .font(reading.title)
+                        .foregroundStyle(palette.success)
+                } else if !deadline.showsCountdown {
+                    Text(deadline.dueAt, format: .dateTime.weekday(.wide).locale(Locale(identifier: "zh_CN")))
+                        .font(reading.body)
+                        .foregroundStyle(palette.muted)
+                } else if isActive {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let time = DeadlineCountdown(dueAt: deadline.dueAt, now: context.date)
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -178,7 +191,8 @@ private struct DeadlineCard: View {
                                 .font(.system(size: 12, weight: .semibold))
                                 .fixedSize()
                             Text(time.durationLabel)
-                                .font(.system(size: 23, weight: .semibold, design: .monospaced))
+                                .font(.system(size: reading.size + 7, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.65)
                         }
@@ -193,35 +207,39 @@ private struct DeadlineCard: View {
                         .accessibilityLabel(time.label)
                     }
                 } else {
-                    Color.clear.accessibilityHidden(true)
+                    Color.clear
                 }
             }
-            .frame(height: 38)
+            .frame(height: 36)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
+        .padding(14)
         .modifier(BoardCard(palette: palette))
     }
 }
 
 private struct DeadlineForm: View {
+    @Environment(\.readingStyle) private var reading
     @State var draft: DeadlineDraft
-    let store: PlanStore
+    @ObservedObject var store: PlanStore
     let palette: BoardPalette
-    let close: () -> Void
+    let close: (_ added: Bool) -> Void
+    @State private var confirmDelete = false
     @FocusState private var titleFocused: Bool
 
     var body: some View {
         let linkText = draft.linkText.trimmingCharacters(in: .whitespacesAndNewlines)
         let link = PlanDeadline.webLink(linkText)
         let invalidLink = !linkText.isEmpty && link == nil
+        let conflict = draft.original.map { !store.plan.deadlineItems.contains($0) } ?? false
+        let editingID = conflict ? nil : draft.original?.id
 
         VStack(alignment: .leading, spacing: 12) {
-            Text(draft.deadlineID == nil ? "添加 DDL" : "编辑 DDL")
+            Text(draft.original == nil ? "添加 DDL" : "编辑 DDL")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             TextField("会议、交稿或长期待办", text: $draft.title)
-                .font(.system(size: 14))
+                .font(reading.body)
                 .accessibilityLabel("事项名称")
                 .focused($titleFocused)
             DatePicker("截止时间", selection: $draft.dueAt, displayedComponents: [.date, .hourAndMinute])
@@ -242,25 +260,28 @@ private struct DeadlineForm: View {
             }
             Toggle("显示倒计时", isOn: $draft.showsCountdown)
             HStack {
-                if let id = draft.deadlineID {
-                    Button("删除", role: .destructive) {
-                        if store.removeDeadline(id) { close() }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.warning)
+                if let id = editingID {
+                    Button("删除", role: .destructive) { confirmDelete = true }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(palette.warning)
+                        .confirmationDialog("删除这条截止事项？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                            Button("删除 DDL", role: .destructive) {
+                                if store.removeDeadline(id) { close(false) }
+                            }
+                        }
                 }
                 Spacer()
-                Button("取消", action: close)
+                Button("取消") { close(false) }
                     .keyboardShortcut(.cancelAction)
-                Button("保存") {
+                Button(conflict ? "另存为新事项" : "保存") {
                     if store.saveDeadline(
                         draft.title,
                         dueAt: draft.dueAt,
                         showsCountdown: draft.showsCountdown,
                         link: link,
-                        editing: draft.deadlineID
+                        editing: editingID
                     ) {
-                        close()
+                        close(editingID == nil)
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -270,13 +291,16 @@ private struct DeadlineForm: View {
             }
             .controlSize(.small)
         }
-        .onAppear { titleFocused = true }
+        .task {
+            await Task.yield()
+            if !Task.isCancelled { titleFocused = true }
+        }
     }
 }
 
 private struct DeadlineDraft: Identifiable {
     let id = UUID()
-    let deadlineID: UUID?
+    let original: PlanDeadline?
     var title: String
     var dueAt: Date
     var showsCountdown: Bool

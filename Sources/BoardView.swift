@@ -5,12 +5,14 @@ import SwiftUI
 struct BoardView: View {
     @ObservedObject var store: PlanStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.readingStyle) private var reading
     @State private var now: Date
     @State private var selectedWeek: Date?
-    @State private var dayJump: DayJump?
+    @State private var weekPosition = WeekPosition(date: nil)
     @State private var calendarDate: Date?
     @State private var section = BoardSection.week
-    @State private var hasOpenedIdeas = false
+    @State private var openedSections: Set<BoardSection> = []
+    @State private var goalsCollapsed = false
     @State private var draft: Draft?
     @State private var dailyWidth: CGFloat = 522
     @GestureState private var dateColumnDrag: CGFloat?
@@ -30,26 +32,28 @@ struct BoardView: View {
     private var dates: [Date] { calendar.dates(inWeekOf: selectedWeek ?? now) }
     private var weekStart: Date { calendar.weekStart(for: selectedWeek ?? now) }
     private var weekKey: String { calendar.dayKey(weekStart) }
-    private var isCurrentWeek: Bool { weekKey == calendar.dayKey(calendar.weekStart(for: now)) }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("计划栏目", selection: Binding(get: { section }, set: selectSection)) {
-                ForEach(BoardSection.allCases, id: \.self) { item in
-                    Text(item.rawValue).tag(item)
+            HStack(spacing: 3) {
+                ForEach(Array(BoardSection.allCases.enumerated()), id: \.element) { index, item in
+                    BoardTab(item: item, selected: section == item, palette: palette) {
+                        selectSection(item)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                    .help("\(item.rawValue)（⌘\(index + 1)）")
                 }
+                Rectangle().fill(palette.line)
+                    .frame(width: 1, height: 18)
+                    .padding(.horizontal, 4)
+                ReadingStyleMenu(palette: palette)
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .controlSize(.large)
-            .tint(palette.accent)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
             .background(palette.surface)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(palette.line).frame(height: 1).allowsHitTesting(false)
-            }
+            .overlay(alignment: .bottom) { rule }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("计划栏目")
 
             ZStack {
                 // Keep opened sections mounted to preserve position and drafts.
@@ -60,18 +64,24 @@ struct BoardView: View {
                         in: .month
                     )
                 }
-                if section == .deadlines {
-                    DeadlineBoard(store: store, palette: palette)
+                if openedSections.contains(.deadlines) {
+                    sectionContent(
+                        DeadlineBoard(store: store, palette: palette, isActive: section == .deadlines),
+                        in: .deadlines
+                    )
                 }
-                if hasOpenedIdeas {
+                if openedSections.contains(.ideas) {
                     sectionContent(IdeaBoard(store: store, isActive: section == .ideas), in: .ideas)
+                }
+                if openedSections.contains(.memos) {
+                    sectionContent(MemoBoard(store: store, palette: palette, isActive: section == .memos), in: .memos)
                 }
             }
         }
         .background(palette.canvas)
-        .onReceive(midnight) { _ in now = .now }
-        .onReceive(timeZoneChange) { _ in now = .now }
-        .onReceive(activation) { _ in now = .now }
+        .onReceive(midnight) { _ in refreshDate() }
+        .onReceive(timeZoneChange) { _ in refreshDate() }
+        .onReceive(activation) { _ in refreshDate() }
     }
 
     private func sectionContent<Content: View>(_ content: Content, in item: BoardSection) -> some View {
@@ -83,40 +93,41 @@ struct BoardView: View {
             .accessibilityHidden(!visible)
     }
 
+    private func refreshDate() {
+        let current = Date.now
+        if selectedWeek == nil, weekStart != calendar.weekStart(for: current) {
+            if draft != nil {
+                // Keep the original week visible until the in-progress edit is finished.
+                selectedWeek = weekStart
+            } else {
+                weekPosition = WeekPosition(date: nil)
+            }
+        }
+        now = current
+    }
+
     private func selectSection(_ item: BoardSection) {
         guard item != section else { return }
         if section == .week, !finishEditing() { return }
         if item == .month, calendarDate == nil {
-            calendarDate = dayJump?.date ?? selectedWeek ?? now
+            calendarDate = weekPosition.date ?? selectedWeek ?? now
         }
-        if item == .ideas { hasOpenedIdeas = true }
+        openedSections.insert(item)
         section = item
     }
 
     private var weekBoard: some View {
         VStack(spacing: 0) {
             header
-            if let message = store.errorMessage {
-                HStack {
-                    Label(message, systemImage: "exclamationmark.circle")
-                        .font(.system(size: 13))
-                    Spacer()
-                    if !store.isReady {
-                        Button("重试", action: store.load)
-                            .buttonStyle(.plain)
-                            .fontWeight(.semibold)
-                    }
-                }
-                .foregroundStyle(palette.warning)
-                .padding(10)
-                .background(palette.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                .padding(.horizontal, 18)
-                .padding(.bottom, 10)
+            if store.errorMessage != nil {
+                BoardError(store: store, palette: palette)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 10)
             }
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
                         goals
                             .id("goals")
                         daily
@@ -126,17 +137,9 @@ struct BoardView: View {
                     .padding(.bottom, 18)
                 }
                 .defaultScrollAnchor(.top)
-                .onChange(of: weekKey) { _, _ in
-                    if let jump = dayJump, calendar.weekStart(for: jump.date) == weekStart {
-                        proxy.scrollTo(calendar.dayKey(jump.date), anchor: .top)
-                    } else {
-                        proxy.scrollTo("goals", anchor: .top)
-                    }
-                }
-                .onChange(of: dayJump?.id) { _, _ in
-                    if let jump = dayJump {
-                        proxy.scrollTo(calendar.dayKey(jump.date), anchor: .top)
-                    }
+                .onChange(of: weekPosition.id) { _, _ in
+                    let anchor = weekPosition.date.map(calendar.dayKey) ?? "goals"
+                    proxy.scrollTo(anchor, anchor: .top)
                 }
                 .onChange(of: draft?.id) { _, id in
                     if let id { proxy.scrollTo(id) }
@@ -148,7 +151,7 @@ struct BoardView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Text(calendar.weekTitle(from: weekStart, to: dates[6]))
-                .font(.system(size: 17, weight: .semibold))
+                .font(reading.heading)
                 .monospacedDigit()
                 .foregroundStyle(palette.ink)
                 .lineLimit(1)
@@ -156,69 +159,70 @@ struct BoardView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 6)
 
-            HStack(spacing: 2) {
-                Button { moveWeek(-1) } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .help("上一周")
-                .accessibilityLabel("上一周")
-
-                Button {
-                    if finishEditing() {
-                        dayJump = nil
-                        selectedWeek = nil
-                    }
-                } label: {
-                    Text("本周")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(isCurrentWeek ? palette.accent : palette.ink)
-                        .padding(.horizontal, 7)
-                        .frame(height: 28)
-                        .background(
-                            isCurrentWeek ? palette.blueWash : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 5)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .help("回到本周")
-
-                Button { moveWeek(1) } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .help("下一周")
-                .accessibilityLabel("下一周")
+            Button {
+                jumpToDay(.now)
+            } label: {
+                Label("今天", systemImage: "scope")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.accent)
+                    .frame(height: 32)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(palette.muted)
-            .padding(2)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 7))
-            .overlay {
-                RoundedRectangle(cornerRadius: 7).strokeBorder(palette.line, lineWidth: 1)
+            .help("定位到今天的待办")
+
+            PeriodNavigator(palette: palette, label: "本周", previous: "上一周", next: "下一周", move: moveWeek) {
+                guard finishEditing() else { return }
+                selectedWeek = nil
+                weekPosition = WeekPosition(date: nil)
             }
         }
         .padding(.horizontal, 18)
-        .padding(.top, 9)
-        .padding(.bottom, 11)
+        .padding(.vertical, 12)
     }
 
     private var goals: some View {
         let slot = PlanSlot.goal(weekKey)
+        let tasks = store.plan[slot]
+        let expanded = !goalsCollapsed || draft?.slot == slot
         return VStack(alignment: .leading, spacing: 0) {
-            sectionTitle("本周目标", icon: "flag", tasks: store.plan[slot])
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(palette.subtle)
+            HStack(spacing: 8) {
+                Button {
+                    if draft?.slot == slot, !finishEditing() { return }
+                    goalsCollapsed = expanded
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "flag")
+                            .foregroundStyle(palette.accent)
+                        Text("本周目标")
+                        if !tasks.isEmpty {
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.muted)
+                        }
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(tasks.isEmpty)
+                .accessibilityLabel(tasks.isEmpty ? "本周目标" : expanded ? "收起本周目标" : "展开本周目标")
+                Spacer(minLength: 4)
+                progress(tasks)
+                addTaskButton(in: slot, label: "添加周目标")
+            }
+            .padding(.leading, 13)
+            .padding(.trailing, 8)
+            .padding(.vertical, 5)
+            .background(palette.subtle)
 
-            rule
-            taskList(in: slot, addLabel: "添加周目标")
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+            if expanded, !tasks.isEmpty || draft?.slot == slot {
+                rule
+                taskList(in: slot)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+            }
         }
         .modifier(BoardCard(palette: palette))
     }
@@ -227,28 +231,39 @@ struct BoardView: View {
         let tasks = dates.flatMap { store.plan[.day(calendar.dayKey($0))] }
         let savedWidth = DateColumnWidth(available: dailyWidth, share: dateColumnShare)
         let dateWidth = savedWidth.adjusting(by: dateColumnDrag ?? 0).width
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text("日期")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.muted)
-                    .padding(.leading, 10)
+                    .padding(.leading, 12)
                     .frame(width: dateWidth, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
-                sectionTitle("每日安排", icon: "list.bullet", tasks: tasks)
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-            }
-
-            VStack(spacing: 0) {
-                ForEach(dates, id: \.self) { date in
-                    if date != weekStart { rule }
-                    dayRow(date, dateWidth: dateWidth).id(calendar.dayKey(date))
+                HStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "list.bullet").foregroundStyle(palette.accent)
+                        Text("每日安排")
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    progress(tasks)
                 }
+                .padding(.horizontal, 12)
             }
-            .modifier(BoardCard(palette: palette))
+            .frame(height: 38)
+            .background(palette.subtle)
+
+            ForEach(dates, id: \.self) { date in
+                rule
+                dayRow(date, dateWidth: dateWidth).id(calendar.dayKey(date))
+            }
         }
         .frame(maxWidth: .infinity)
+        .modifier(BoardCard(palette: palette))
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { dailyWidth = $0 }
         .overlay(alignment: .leading) {
             dateDivider(savedWidth: savedWidth, dateWidth: dateWidth)
@@ -282,44 +297,63 @@ struct BoardView: View {
         }
     }
 
-    private func sectionTitle(_ title: String, icon: String, tasks: [PlanTask]) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.ink)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            if !tasks.isEmpty {
-                Text("已完成 \(tasks.filter(\.isDone).count)/\(tasks.count)")
-                    .font(.system(size: 12))
+    @ViewBuilder
+    private func progress(_ tasks: [PlanTask]) -> some View {
+        if !tasks.isEmpty {
+            let completed = tasks.filter(\.isDone).count
+            HStack(spacing: 7) {
+                Capsule()
+                    .fill(palette.line)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { bar in
+                            Capsule()
+                                .fill(completed == tasks.count ? palette.success : palette.accent)
+                                .frame(width: bar.size.width * CGFloat(completed) / CGFloat(tasks.count))
+                        }
+                    }
+                    .frame(minWidth: 14, idealWidth: 48, maxWidth: 48)
+                    .frame(height: 5)
+                Text("\(completed)/\(tasks.count)")
+                    .font(.system(size: 12, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(palette.muted)
+                    .fixedSize()
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("已完成 \(completed)/\(tasks.count)")
         }
     }
 
     private func dayRow(_ date: Date, dateWidth: CGFloat) -> some View {
         let key = calendar.dayKey(date)
+        let slot = PlanSlot.day(key)
         let isToday = key == calendar.dayKey(now)
         return HStack(alignment: .top, spacing: 0) {
             dayLabel(date, isToday: isToday)
                 .frame(width: dateWidth, alignment: .leading)
-            taskList(in: .day(key), addLabel: "为\(calendar.weekday(date))添加待办")
+            taskList(in: slot)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
+            if draft?.slot != slot || draft?.mode == .inline {
+                addTaskButton(in: slot, label: "为\(calendar.weekday(date))添加待办")
+                    .padding(.trailing, 8)
+                    .padding(.top, store.plan[slot].isEmpty ? 13 : reading.rowInset + 2)
+            }
         }
         .frame(minHeight: 54, alignment: .topLeading)
         .background(alignment: .leading) {
             (isToday ? palette.blueWash : palette.subtle).frame(width: dateWidth)
         }
+        .background(isToday ? palette.blueWash.opacity(0.24) : palette.surface)
+        .overlay(alignment: .leading) {
+            if isToday {
+                Rectangle().fill(palette.accent).frame(width: 3)
+            }
+        }
     }
 
     private func dayLabel(_ date: Date, isToday: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text(calendar.weekday(date))
                     .font(.system(size: 12, weight: .medium))
@@ -333,7 +367,7 @@ struct BoardView: View {
             }
             .foregroundStyle(isToday ? palette.accent : palette.muted)
             Text(calendar.shortDate(date))
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: reading.size + 1, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(isToday ? palette.accent : palette.ink)
         }
@@ -343,11 +377,13 @@ struct BoardView: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    @ViewBuilder
-    private func taskList(in slot: PlanSlot, addLabel: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            ForEach(store.plan[slot]) { task in
-                if let draft, draft.slot == slot, draft.taskID == task.id {
+    private func taskList(in slot: PlanSlot) -> some View {
+        let tasks = store.plan[slot]
+        let active = draft?.slot == slot ? draft : nil
+        let conflict = active?.hasConflict(in: tasks) == true
+        return VStack(alignment: .leading, spacing: 1) {
+            ForEach(tasks) { task in
+                if let draft = active, draft.taskID == task.id, !conflict {
                     if draft.mode == .inline {
                         inlineEditor(draft, task: task)
                     } else {
@@ -358,50 +394,36 @@ struct BoardView: View {
                 }
             }
 
-            if let draft, draft.slot == slot, draft.taskID == nil {
-                editor(draft)
-            } else {
-                Button {
-                    beginEditing(slot: slot, task: nil)
-                } label: {
-                    addSymbol
-                        .padding(.horizontal, 5)
-                        .frame(height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(addLabel)
-                .help(addLabel)
+            if let active, active.taskID == nil || conflict {
+                editor(active, saveCopy: conflict)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var addSymbol: some View {
-        Image(systemName: "plus")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(palette.accent)
-            .frame(width: 22, height: 22)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 5))
-            .overlay {
-                RoundedRectangle(cornerRadius: 5).strokeBorder(palette.line, lineWidth: 1)
-            }
+    private func addTaskButton(in slot: PlanSlot, label: String) -> some View {
+        BoardAddButton(label: label, palette: palette, compact: true) {
+            if case .goal = slot { goalsCollapsed = false }
+            beginEditing(slot: slot, task: nil)
+        }
+        .disabled(draft?.slot == slot && draft?.taskID == nil)
     }
 
     private func taskRow(_ task: PlanTask, slot: PlanSlot) -> some View {
         let write = { beginEditing(slot: slot, task: task, mode: .inline) }
         let editDetails = { beginEditing(slot: slot, task: task) }
         let clicks = TapGesture(count: 2).exclusively(before: TapGesture())
-        return HStack(alignment: .top, spacing: 3) {
+        return HStack(alignment: .top, spacing: 6) {
             taskStatusControl(task, slot: slot)
 
             Text(task.title)
-                .font(.system(size: 15))
+                .font(reading.body)
                 .foregroundStyle(task.isDone ? palette.muted : palette.ink)
                 .strikethrough(task.isDone)
+                .lineSpacing(reading.lineGap)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
-                .padding(.vertical, 5)
+                .padding(.vertical, reading.rowInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .gesture(clicks.onEnded { click in
@@ -427,48 +449,27 @@ struct BoardView: View {
     private func taskStatusControl(_ task: PlanTask, slot: PlanSlot) -> some View {
         switch slot {
         case .day:
-            let statusLabel = switch task.status {
-            case .pending: "待办"
-            case .completed: "已完成"
-            case .incomplete: "未完成"
-            }
             Button {
                 store.cycleStatus(task.id, in: slot)
             } label: {
-                taskMark(task.status, checkmarkColor: palette.success)
+                TaskMark(status: task.status, palette: palette)
+                    .frame(width: 28, height: reading.size * 1.3 + reading.rowInset * 2)
+                    .contentShape(Rectangle())
             }
             .help("点按切换待办状态")
             .accessibilityLabel("切换待办状态：\(task.title)")
-            .accessibilityValue(statusLabel)
+            .accessibilityValue(task.status.label)
         case .goal:
             Button {
                 store.toggle(task.id, in: slot)
             } label: {
-                taskMark(task.isDone ? .completed : .pending, checkmarkColor: palette.accent)
+                TaskMark(status: task.isDone ? .completed : .pending, palette: palette, isGoal: true)
+                    .frame(width: 28, height: reading.size * 1.3 + reading.rowInset * 2)
+                    .contentShape(Rectangle())
             }
             .help(task.isDone ? "取消完成" : "标记完成")
             .accessibilityLabel(task.isDone ? "取消完成：\(task.title)" : "标记完成：\(task.title)")
         }
-    }
-
-    private func taskMark(_ status: PlanTaskStatus, checkmarkColor: Color) -> some View {
-        let color = switch status {
-        case .completed: checkmarkColor
-        case .incomplete: palette.warning
-        case .pending: palette.checkBorder
-        }
-        return ZStack {
-            RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(color, lineWidth: 1)
-                .frame(width: 17, height: 17)
-            if status != .pending {
-                Image(systemName: status == .completed ? "checkmark" : "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(color)
-            }
-        }
-        .frame(width: 28, height: 30)
-        .contentShape(Rectangle())
     }
 
     private func inlineEditor(_ active: Draft, task: PlanTask) -> some View {
@@ -486,7 +487,7 @@ struct BoardView: View {
                     if draft?.id == active.id { draft?.mode = .details }
                 }
             )
-            .padding(.vertical, 5)
+            .padding(.vertical, reading.rowInset)
             .padding(.horizontal, 3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.surface)
@@ -508,16 +509,16 @@ struct BoardView: View {
         )
     }
 
-    private func editor(_ active: Draft) -> some View {
+    private func editor(_ active: Draft, saveCopy: Bool = false) -> some View {
         DraftEditor(
             text: draftText(for: active),
             palette: palette,
             placeholder: "输入任务内容",
             fieldLabel: active.taskID == nil ? "新增任务" : "编辑任务",
-            saveLabel: active.taskID == nil ? "添加" : "保存",
-            onSave: { _ = finishEditing() },
+            saveLabel: saveCopy ? "另存为新任务" : active.taskID == nil ? "添加" : "保存",
+            onSave: { _ = finishEditing(saveCopy: saveCopy) },
             onCancel: { draft = nil },
-            onDelete: active.taskID.map { id in
+            onDelete: saveCopy ? nil : active.taskID.map { id in
                 { if store.remove(id, in: active.slot) { draft = nil } }
             }
         )
@@ -527,7 +528,7 @@ struct BoardView: View {
     private func moveWeek(_ offset: Int) {
         guard finishEditing() else { return }
         let target = calendar.week(from: weekStart, offset: offset)
-        dayJump = nil
+        weekPosition = WeekPosition(date: nil)
         selectedWeek = target == calendar.weekStart(for: now) ? nil : target
     }
 
@@ -535,21 +536,22 @@ struct BoardView: View {
         guard finishEditing() else { return }
         let target = calendar.weekStart(for: date)
         selectedWeek = target == calendar.weekStart(for: now) ? nil : target
-        dayJump = DayJump(date: date)
+        weekPosition = WeekPosition(date: date)
         section = .week
     }
 
     private func beginEditing(slot: PlanSlot, task: PlanTask?, mode: Draft.Mode = .details) {
         guard store.isReady, finishEditing() else { return }
-        draft = Draft(slot: slot, taskID: task?.id, text: task?.title ?? "", mode: mode)
+        draft = Draft(slot: slot, original: task, text: task?.title ?? "", mode: mode)
     }
 
     @discardableResult
-    private func finishEditing() -> Bool {
+    private func finishEditing(saveCopy: Bool = false) -> Bool {
         guard let draft else { return true }
         let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty, !store.save(text, in: draft.slot, editing: draft.taskID) {
-            return false
+        if !text.isEmpty && (saveCopy || text != draft.original?.title) {
+            guard saveCopy || !draft.hasConflict(in: store.plan[draft.slot]) else { return false }
+            guard store.save(text, in: draft.slot, editing: saveCopy ? nil : draft.taskID) else { return false }
         }
         self.draft = nil
         return true
@@ -560,9 +562,9 @@ struct BoardView: View {
     }
 }
 
-private struct DayJump: Identifiable {
+private struct WeekPosition: Identifiable {
     let id = UUID()
-    let date: Date
+    let date: Date?
 }
 
 private enum BoardSection: String, CaseIterable {
@@ -570,6 +572,47 @@ private enum BoardSection: String, CaseIterable {
     case month = "月计划"
     case deadlines = "DDL"
     case ideas = "Idea"
+    case memos = "随记"
+
+    var symbol: String {
+        switch self {
+        case .week: "checklist"
+        case .month: "calendar"
+        case .deadlines: "clock"
+        case .ideas: "lightbulb"
+        case .memos: "square.and.pencil"
+        }
+    }
+}
+
+private struct BoardTab: View {
+    let item: BoardSection
+    let selected: Bool
+    let palette: BoardPalette
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: item.symbol)
+                    .font(.system(size: 14, weight: .medium))
+                Text(item.rawValue)
+                    .font(.system(size: 14, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+            }
+            .foregroundStyle(selected ? palette.accent : palette.muted)
+            .frame(maxWidth: .infinity, minHeight: 33)
+            .background(selected ? palette.blueWash : hovering ? palette.canvas : .clear,
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(item.rawValue)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 }
 
 private struct Draft: Identifiable {
@@ -580,9 +623,15 @@ private struct Draft: Identifiable {
 
     let id = UUID()
     let slot: PlanSlot
-    let taskID: UUID?
+    let original: PlanTask?
+    var taskID: UUID? { original?.id }
     var text: String
     var mode: Mode
+
+    func hasConflict(in tasks: [PlanTask]) -> Bool {
+        guard let original else { return false }
+        return tasks.first { $0.id == original.id }?.title != original.title
+    }
 }
 
 private struct DateColumnWidth {
@@ -632,8 +681,10 @@ private struct ColumnResizeHandle: View {
 }
 
 private struct DraftEditor: View {
+    @Environment(\.readingStyle) private var reading
     @Binding var text: String
     @FocusState private var focused: Bool
+    @State private var confirmDelete = false
     let palette: BoardPalette
     let placeholder: String
     let fieldLabel: String
@@ -646,7 +697,8 @@ private struct DraftEditor: View {
         VStack(alignment: .leading, spacing: 7) {
             TextField(placeholder, text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15))
+                .font(reading.body)
+                .lineSpacing(reading.lineGap)
                 .lineLimit(2...6)
                 .focused($focused)
                 .foregroundStyle(palette.ink)
@@ -654,9 +706,12 @@ private struct DraftEditor: View {
 
             HStack(spacing: 10) {
                 if let onDelete {
-                    Button("删除", role: .destructive, action: onDelete)
+                    Button("删除", role: .destructive) { confirmDelete = true }
                         .buttonStyle(.plain)
                         .foregroundStyle(palette.warning)
+                        .confirmationDialog("删除这条任务？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                            Button("删除任务", role: .destructive, action: onDelete)
+                        }
                 }
                 Spacer()
                 Button("取消", action: onCancel)
@@ -678,43 +733,10 @@ private struct DraftEditor: View {
             RoundedRectangle(cornerRadius: 6).strokeBorder(palette.accent.opacity(0.65), lineWidth: 1)
         }
         .padding(.vertical, 3)
-        .onAppear { focused = true }
+        .task {
+            await Task.yield()
+            if !Task.isCancelled { focused = true }
+        }
         .onExitCommand(perform: onCancel)
-    }
-}
-
-struct BoardCard: ViewModifier {
-    let palette: BoardPalette
-
-    func body(content: Content) -> some View {
-        let border = RoundedRectangle(cornerRadius: 10)
-        content
-            .background(palette.surface)
-            .clipShape(border)
-            .overlay { border.strokeBorder(palette.line, lineWidth: 1) }
-    }
-}
-
-struct BoardPalette {
-    let dark: Bool
-    var canvas: Color { color(0xF6F8FA, 0x1A1C21) }
-    var surface: Color { color(0xFFFFFF, 0x202329) }
-    var subtle: Color { color(0xFAFBFC, 0x252830) }
-    var ink: Color { color(0x1F2329, 0xE8EBF0) }
-    var muted: Color { color(0x646A73, 0xA8ADB7) }
-    var line: Color { color(0xE1E5EB, 0x373B44) }
-    var blueWash: Color { color(0xEAF1FF, 0x263454) }
-    var accent: Color { color(0x245BDB, 0x91B2FF) }
-    var checkBorder: Color { color(0x79818D, 0xA0A7B4) }
-    var success: Color { color(0x15803D, 0x86EFAC) }
-    var warning: Color { color(0xAB2828, 0xFFAAAA) }
-
-    private func color(_ light: UInt32, _ darkValue: UInt32) -> Color {
-        let hex = dark ? darkValue : light
-        return Color(
-            red: Double((hex >> 16) & 255) / 255,
-            green: Double((hex >> 8) & 255) / 255,
-            blue: Double(hex & 255) / 255
-        )
     }
 }

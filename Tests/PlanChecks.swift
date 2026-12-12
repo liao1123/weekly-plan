@@ -133,6 +133,7 @@ struct QA {
         precondition(oldPlan.deadlineItems.count == 2 && oldPlan.deadlineItems.allSatisfy(\.showsCountdown))
         precondition(oldPlan.deadlineItems.allSatisfy { $0.link == nil })
         precondition(oldPlan.ideaItems.isEmpty)
+        precondition(oldPlan.memoItems.isEmpty)
         precondition(store.saveDeadline(
             "会议纪要", dueAt: tuesday.addingTimeInterval(60), showsCountdown: false, link: nil, editing: meeting.id
         ))
@@ -158,6 +159,7 @@ struct QA {
         precondition(store.saveIdea(editedIdea, replacing: originalIdea))
         precondition(!otherEditor.saveIdea(originalIdea, replacing: originalIdea))
         precondition(otherEditor.plan.ideaItems.first == editedIdea)
+        precondition(!otherEditor.removeIdea(originalIdea))
         var verifiedIdea = editedIdea
         verifiedIdea.status = .verified
         verifiedIdea.verificationResult = "两种方法的结果接近"
@@ -171,6 +173,7 @@ struct QA {
         precondition(!otherEditor.saveIdea(editedIdea, replacing: verifiedIdea))
         precondition(otherEditor.plan.ideaItems == store.plan.ideaItems)
 
+        try verifyMemos(on: disk)
         let invalid = Data("corrupt".utf8)
         try invalid.write(to: disk.file, options: .atomic)
         let corrupted = PlanStore(disk: { disk })
@@ -195,7 +198,54 @@ struct QA {
         precondition(afterBothToggles[day][0].isDone)
 
         try verifyIdeaOrdering(in: folder)
-        print("PASS: calendar, legacy plans, deadlines, Idea ordering, and multi-instance saves")
+        try verifyEditConflicts(in: folder)
+        print("PASS: calendar, legacy plans, deadlines, Idea filtering and ordering, memos, and concurrent edits")
+    }
+
+    private static func verifyEditConflicts(in folder: URL) throws {
+        let disk = PlanDisk(file: folder.appending(path: "conflicts.json"))
+        let first = PlanStore(disk: { disk })
+        let slot = PlanSlot.day("2026-06-05")
+        precondition(first.save("初稿", in: slot, editing: nil))
+        precondition(first.saveDeadline("交稿", dueAt: .now, showsCountdown: true, editing: nil))
+        let second = PlanStore(disk: { disk })
+        let task = first.plan[slot][0]
+        let deadline = first.plan.deadlineItems[0]
+        precondition(first.save("终稿", in: slot, editing: task.id))
+        precondition(!second.save("旧草稿", in: slot, editing: task.id))
+        precondition(second.plan[slot][0].title == "终稿")
+        precondition(first.removeDeadline(deadline.id))
+        precondition(!second.saveDeadline("旧标题", dueAt: .now, showsCountdown: false, editing: deadline.id))
+        precondition(second.plan.deadlineItems.isEmpty && second.errorMessage != nil)
+        precondition(first.remove(task.id, in: slot))
+        precondition(!second.save("失效编辑", in: slot, editing: task.id))
+        let after = try disk.read()
+        precondition(after[slot].isEmpty && after.deadlineItems.isEmpty)
+    }
+
+    private static func verifyMemos(on disk: PlanDisk) throws {
+        let before = try disk.read()
+        let first = PlanStore(disk: { disk })
+        let second = PlanStore(disk: { disk })
+        precondition(first.addMemo(" \n ") == nil)
+        let original = first.addMemo("一点想法\n  保留缩进\n\n下一段")!
+        let another = second.addMemo("同一天的另一条随记")!
+        let reopened = PlanStore(disk: { disk })
+        precondition(reopened.plan.memoItems == [original, another])
+
+        let continuation = original.text + "\n补充一行"
+        precondition(!first.saveMemo("  \n", replacing: original))
+        precondition(first.saveMemo(continuation, replacing: original))
+        let edited = first.plan.memoItems[0]
+        precondition(edited.text == continuation && edited.id == original.id && edited.createdAt == original.createdAt)
+        precondition(!second.saveMemo("另一个窗口的修改", replacing: original))
+        precondition(!second.removeMemo(original))
+        precondition(second.plan.memoItems == [edited, another])
+        precondition(second.removeMemo(edited))
+        precondition(!first.saveMemo("过期的草稿", replacing: edited))
+        precondition(first.removeMemo(another))
+        let after = try disk.read()
+        precondition(after == before)
     }
 
     private static func verifyIdeaOrdering(in folder: URL) throws {
@@ -232,5 +282,26 @@ struct QA {
         precondition(reloaded.removeIdea(second.id))
         precondition(!board.moveIdea(verified.id, to: second.id))
         precondition(board.plan.ideaItems == [edited, first, verified])
+
+        var result = verified
+        result.verificationResult = "验证步骤有效"
+        precondition(board.saveIdea(result, replacing: verified))
+        precondition(edited.matches(status: .testing, query: " 验证步骤 "))
+        precondition(!edited.matches(status: .verified, query: "验证步骤"))
+        precondition(!board.moveIdea(edited.id, to: first.id, query: "验证步骤"))
+        precondition(board.moveIdea(edited.id, to: result.id, query: "验证步骤"))
+        let filtered = try disk.read()
+        precondition(filtered.ideaItems == [result, first, edited])
+        precondition(board.addIdea("保留验证方法", details: edited))
+        let copied = try disk.read().ideaItems.last!
+        precondition(copied.id != edited.id && copied.status == .testing)
+        precondition(copied.title == "保留验证方法" && copied.verificationPlan == edited.verificationPlan)
+        precondition(board.addIdea("保留验证结果", details: result))
+        precondition(board.plan.ideaItems.last?.verificationResult == result.verificationResult)
+        let paragraph = String(repeating: "段落", count: 60) + "目标\n第二行"
+        precondition(matchingExcerpt(in: paragraph, term: "目标") == "…" + String(repeating: "段落", count: 6) + "目标 第二行")
+        precondition(matchingExcerpt(in: "Idea 条目", term: "idea") == "Idea 条目")
+        precondition(matchingExcerpt(in: paragraph, term: "无匹配") == nil)
+        precondition(matchingExcerpt(in: paragraph, term: "") == nil)
     }
 }

@@ -4,10 +4,15 @@ struct IdeaBoard: View {
     @ObservedObject var store: PlanStore
     var isActive = true
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.readingStyle) private var reading
     @FocusState private var captureFocused: Bool
+    @FocusState private var searchFocused: Bool
+    @State private var searching = false
+    @State private var query = ""
     @State private var capture = ""
     @State private var filter: IdeaStatus?
     @State private var editing: PlanIdea?
+    @State private var lastOpened: UUID?
     @State private var rowFrames: [UUID: CGRect] = [:]
     @State private var viewportSize: CGSize = .zero
     @GestureState private var dropTarget: UUID?
@@ -16,7 +21,7 @@ struct IdeaBoard: View {
     private var palette: BoardPalette { BoardPalette(dark: scheme == .dark) }
 
     private var visibleIdeas: [PlanIdea] {
-        store.plan.ideaItems.reversed().filter { filter == nil || $0.status == filter }
+        store.plan.ideaItems.reversed().filter { $0.matches(status: filter, query: query) }
     }
 
     var body: some View {
@@ -25,41 +30,68 @@ struct IdeaBoard: View {
                 IdeaEditor(store: store, original: editing, palette: palette) { self.editing = nil }
                     .id(editing.id)
             } else {
-                captureBox
-                if !store.plan.ideaItems.isEmpty {
-                    Picker("按验证状态筛选", selection: $filter) {
-                        Text("全部").tag(nil as IdeaStatus?)
-                        ForEach(IdeaStatus.allCases, id: \.self) { status in
-                            Text(status.label).tag(Optional(status))
+                if searching {
+                    HStack(spacing: 10) {
+                        BoardSearchField(
+                            label: "搜索 Idea、验证方法和结果", palette: palette,
+                            query: $query, focus: $searchFocused
+                        )
+                        .task(id: isActive) {
+                            await Task.yield()
+                            if !Task.isCancelled { searchFocused = isActive }
                         }
+                        Button("取消") {
+                            query = ""
+                            searching = false
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(palette.accent)
+                        .keyboardShortcut(.cancelAction)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
+                } else {
+                    captureBox
+                }
+                if !store.plan.ideaItems.isEmpty || searching {
+                    filterBar
                 }
                 ideaList
             }
-
-            if let message = store.errorMessage {
-                HStack {
-                    Label(message, systemImage: "exclamationmark.circle")
-                    if !store.isReady {
-                        Spacer()
-                        Button("重试", action: store.load)
-                            .buttonStyle(.plain)
-                            .fontWeight(.semibold)
-                    }
-                }
-                .font(.system(size: 13))
-                .foregroundStyle(palette.warning)
-            }
+            BoardError(store: store, palette: palette)
         }
         .padding(.horizontal, 18)
-        .padding(.top, 9)
+        .padding(.top, 12)
         .padding(.bottom, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.canvas)
-        .onChange(of: isActive) { _, active in
-            captureFocused = active && editing == nil
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 2) {
+            BoardFilterButton(label: "全部", selected: filter == nil, palette: palette) {
+                filter = nil
+            }
+            ForEach(IdeaStatus.allCases, id: \.self) { status in
+                BoardFilterButton(label: status.label, selected: filter == status, palette: palette) {
+                    filter = status
+                }
+            }
+            Spacer(minLength: 1)
+            if !searching {
+                Button {
+                    captureFocused = false
+                    searching = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.muted)
+                        .frame(width: 30, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("f", modifiers: .command)
+                .accessibilityLabel("搜索 Idea")
+                .help("搜索 Idea（⌘F）")
+            }
         }
     }
 
@@ -67,61 +99,75 @@ struct IdeaBoard: View {
         HStack(spacing: 10) {
             TextField("记下一条 Idea", text: $capture, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15))
+                .font(reading.body)
+                .lineSpacing(reading.lineGap)
                 .foregroundStyle(palette.ink)
                 .lineLimit(1...4)
                 .padding(.vertical, 4)
                 .focused($captureFocused)
-                .onAppear { captureFocused = isActive }
+                .task(id: isActive) {
+                    await Task.yield()
+                    if !Task.isCancelled { captureFocused = isActive }
+                }
                 .accessibilityLabel("新的 Idea")
 
-            Button {
+            BoardAddButton(label: "添加 Idea", palette: palette) {
                 guard store.addIdea(capture) else { return }
                 capture = ""
                 if filter != .pending { filter = nil }
                 captureFocused = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.accent)
-                    .frame(width: 28, height: 28)
-                    .background(palette.blueWash, in: RoundedRectangle(cornerRadius: 6))
             }
-            .buttonStyle(.plain)
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(!store.isReady || capture.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityLabel("添加 Idea")
             .help("添加 Idea（⌘↩）")
         }
-        .padding(9)
+        .padding(.leading, 12)
+        .padding(.trailing, 5)
+        .padding(.vertical, 5)
         .modifier(BoardCard(palette: palette))
     }
 
     private var ideaList: some View {
         let ideas = visibleIdeas
-        return ScrollView {
-            if ideas.isEmpty {
-                Text(filter == nil ? "还没有 Idea" : "这个状态下暂无 Idea")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.muted)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 25)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(ideas) { idea in
-                        if idea.id != ideas.first?.id { Divider() }
-                        if ideas.count > 1, store.isReady {
-                            reorderableRow(idea)
-                        } else {
-                            ideaRow(idea)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                if ideas.isEmpty {
+                    let emptyLabel = filter == nil ? "还没有 Idea" : "这个状态下暂无 Idea"
+                    BoardEmptyState(icon: searching ? "magnifyingglass" : "lightbulb",
+                                    message: query.isEmpty ? emptyLabel : "没有找到相关 Idea",
+                                    palette: palette)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(ideas) { idea in
+                            Group {
+                                if ideas.count > 1, store.isReady {
+                                    reorderableRow(idea)
+                                } else {
+                                    ideaRow(idea)
+                                }
+                            }
+                            .id(idea.id)
+                            if idea.id != ideas.last?.id { Divider() }
                         }
                     }
+                    .modifier(BoardCard(palette: palette))
                 }
-                .modifier(BoardCard(palette: palette))
+            }
+            .coordinateSpace(.named(listSpace))
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewportSize = $0 }
+            .onAppear {
+                if let lastOpened {
+                    proxy.scrollTo(lastOpened)
+                    self.lastOpened = nil
+                }
+            }
+            .onChange(of: query) { _, _ in
+                if let first = ideas.first { proxy.scrollTo(first.id, anchor: .top) }
+            }
+            .onChange(of: filter) { _, _ in
+                if let first = ideas.first { proxy.scrollTo(first.id, anchor: .top) }
             }
         }
-        .coordinateSpace(.named(listSpace))
-        .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewportSize = $0 }
     }
 
     private func reorderableRow(_ idea: PlanIdea) -> some View {
@@ -155,7 +201,7 @@ struct IdeaBoard: View {
             .onEnded { value in
                 guard let target = destination(at: value.location, dragging: id) else { return }
                 withAnimation(.easeInOut(duration: 0.18)) {
-                    _ = store.moveIdea(id, to: target, matching: filter)
+                    _ = store.moveIdea(id, to: target, matching: filter, query: query)
                 }
             }
     }
@@ -166,23 +212,41 @@ struct IdeaBoard: View {
     }
 
     private func ideaRow(_ idea: PlanIdea) -> some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleMatch = matchingExcerpt(in: idea.title, term: term)
         let statusColor = switch idea.status {
         case .pending: palette.muted
         case .testing: palette.accent
         case .verified: palette.success
         }
         return Button {
+            lastOpened = idea.id
             editing = idea
         } label: {
             HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(idea.title)
-                        .font(.system(size: 15, weight: .medium))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(titleMatch ?? idea.title)
+                        .font(reading.title)
+                        .lineSpacing(reading.lineGap)
                         .foregroundStyle(palette.ink)
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
+                    if titleMatch == nil, !term.isEmpty {
+                        Group {
+                            if let method = matchingExcerpt(in: idea.verificationPlan, term: term) {
+                                Text("验证方法 · \(method)")
+                            } else if let result = matchingExcerpt(in: idea.verificationResult, term: term) {
+                                Text("验证结果 · \(result)")
+                            }
+                        }
+                        .font(.system(size: reading.size - 1))
+                        .lineSpacing(reading.lineGap)
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(2)
+                    }
                     Text(idea.createdAt.formatted(.dateTime.year().month().day().locale(Locale(identifier: "zh_CN"))))
-                        .font(.system(size: 12))
+                        .font(reading.caption)
+                        .monospacedDigit()
                         .foregroundStyle(palette.muted)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -200,7 +264,8 @@ struct IdeaBoard: View {
                     .padding(.top, 6)
                     .accessibilityHidden(true)
             }
-            .padding(12)
+            .padding(.horizontal, 10)
+                .padding(.vertical, reading.itemInset)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -209,6 +274,7 @@ struct IdeaBoard: View {
 }
 
 private struct IdeaEditor: View {
+    @Environment(\.readingStyle) private var reading
     @ObservedObject var store: PlanStore
     let original: PlanIdea
     let palette: BoardPalette
@@ -226,20 +292,25 @@ private struct IdeaEditor: View {
     }
 
     var body: some View {
+        let conflict = !store.plan.ideaItems.contains(original)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text("编辑 Idea")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(reading.heading)
                     .foregroundStyle(palette.ink)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("删除", role: .destructive) { confirmDelete = true }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.warning)
+                if !conflict {
+                    Button("删除", role: .destructive) { confirmDelete = true }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(palette.warning)
+                }
                 Button("取消", action: close)
                     .keyboardShortcut(.cancelAction)
-                Button("保存") {
-                    if store.saveIdea(draft, replacing: original) { close() }
+                Button(conflict ? "另存为新 Idea" : "保存") {
+                    let saved = conflict ? store.addIdea(draft.title, details: draft)
+                                         : store.saveIdea(draft, replacing: original)
+                    if saved { close() }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(palette.accent)
@@ -249,6 +320,11 @@ private struct IdeaEditor: View {
             }
             .controlSize(.small)
 
+            if conflict {
+                Text("原想法已在别处修改或删除。另存会保留当前的验证状态、方法和结果。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.warning)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     field("想法", placeholder: "写下想法", text: $draft.title, lines: 1...4)
@@ -266,7 +342,7 @@ private struct IdeaEditor: View {
         }
         .confirmationDialog("删除这条 Idea？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除 Idea", role: .destructive) {
-                if store.removeIdea(original.id) { close() }
+                if store.removeIdea(original) { close() }
             }
         }
     }
@@ -278,13 +354,14 @@ private struct IdeaEditor: View {
                 .foregroundStyle(palette.muted)
             TextField(placeholder, text: text, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 15))
+                .font(reading.body)
+                .lineSpacing(reading.lineGap)
                 .foregroundStyle(palette.ink)
                 .lineLimit(lines)
                 .accessibilityLabel(label)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        .padding(reading.itemInset)
         .modifier(BoardCard(palette: palette))
     }
 }

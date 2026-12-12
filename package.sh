@@ -13,7 +13,7 @@ if [ -n "${WEEKPLAN_NOTARY_PROFILE:-}" ]; then
     fi
     archive="$destination/WeeklyPlan-v$version-macOS-universal.zip"
 else
-    archive="$destination/WeeklyPlan-v$version-macOS-native-preview.zip"
+    archive="$destination/WeeklyPlan-v$version-macOS-universal-preview.zip"
 fi
 if [ -e "$archive" ]; then
     printf '安装包已存在：%s\n' "$archive" >&2
@@ -23,9 +23,10 @@ fi
 staging=$(mktemp -d "$source_dir/build/.package.XXXXXX")
 trap 'rm -rf "$staging"' EXIT HUP INT TERM
 /bin/sh "$source_dir/build.sh" "$staging" universal >/dev/null
-app="$staging/周计划.app"
+app_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$source_dir/Resources/Info.plist")
+app="$staging/$app_name.app"
 candidate="$staging/WeeklyPlan.zip"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$candidate"
+/usr/bin/ditto -c -k --norsrc --noextattr --keepParent "$app" "$candidate"
 
 if [ -n "${WEEKPLAN_NOTARY_PROFILE:-}" ]; then
     /usr/bin/xcrun notarytool submit "$candidate" --keychain-profile "$WEEKPLAN_NOTARY_PROFILE" \

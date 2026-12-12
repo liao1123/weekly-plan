@@ -7,7 +7,8 @@ architecture=${2:-$(/usr/bin/uname -m)}
 signing_identity=${WEEKPLAN_SIGNING_IDENTITY:--}
 mkdir -p "$destination" "$source_dir/build/module-cache"
 destination=$(cd "$destination" && pwd)
-app="$destination/周计划.app"
+app_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$source_dir/Resources/Info.plist")
+app="$destination/$app_name.app"
 
 if [ -e "$app" ]; then
     printf '目标已存在：%s\n' "$app" >&2
@@ -16,7 +17,7 @@ fi
 
 staging=$(mktemp -d "$destination/.week-plan.XXXXXX")
 trap 'rm -rf "$staging"' EXIT HUP INT TERM
-bundle="$staging/周计划.app"
+bundle="$staging/$app_name.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 
 compile() {

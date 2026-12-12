@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct InlineTaskEditor: NSViewRepresentable {
+    @Environment(\.readingStyle) private var reading
     @Binding var text: String
     let onSave: () -> Void
     let onCancel: () -> Void
@@ -21,10 +22,10 @@ struct InlineTaskEditor: NSViewRepresentable {
             container.heightTracksTextView = false
             container.lineFragmentPadding = 0
         }
-        view.font = .systemFont(ofSize: 15)
         view.textColor = .labelColor
         view.setAccessibilityLabel("续写任务")
         view.string = text
+        view.applyStyle(reading)
         view.delegate = context.coordinator
         return view
     }
@@ -34,6 +35,7 @@ struct InlineTaskEditor: NSViewRepresentable {
         view.onSave = onSave
         view.onDetails = onDetails
         if view.string != text, !view.hasMarkedText() { view.string = text }
+        if !view.hasMarkedText() { view.applyStyle(reading) }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: InlineTaskTextView, context: Context) -> CGSize? {
@@ -84,6 +86,20 @@ struct InlineTaskEditor: NSViewRepresentable {
 final class InlineTaskTextView: NSTextView {
     var onSave: (() -> Void)?
     var onDetails: (() -> Void)?
+    private var reading: ReadingStyle?
+
+    func applyStyle(_ style: ReadingStyle) {
+        guard reading != style else { return }
+        reading = style
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = style.lineGap
+        font = .systemFont(ofSize: style.size)
+        defaultParagraphStyle = paragraph
+        typingAttributes[.paragraphStyle] = paragraph
+        if let textStorage {
+            textStorage.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: textStorage.length))
+        }
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

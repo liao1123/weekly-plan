@@ -5,6 +5,7 @@ struct MonthCalendarView: View {
     let openWeek: (Date) -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.readingStyle) private var reading
     @State private var selected: Date
     @State private var today = Date.now
 
@@ -33,11 +34,15 @@ struct MonthCalendarView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
                 .padding(.horizontal, 18)
+            if store.errorMessage != nil {
+                BoardError(store: store, palette: palette)
+                    .padding(.horizontal, 18)
+            }
             ScrollView {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 14) {
                         grid.frame(minWidth: 420)
-                        dayDetails.frame(width: 255)
+                        dayDetails.frame(width: 270)
                     }
                     VStack(alignment: .leading, spacing: 12) {
                         grid
@@ -48,69 +53,38 @@ struct MonthCalendarView: View {
                 .padding(.bottom, 18)
             }
         }
-        .padding(.top, 9)
+        .padding(.top, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.canvas)
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = .now }
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 2) {
-                monthArrow("chevron.left", title: "上个月", offset: -1)
-                Text(monthTitle)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .accessibilityAddTraits(.isHeader)
-                monthArrow("chevron.right", title: "下个月", offset: 1)
-            }
-            .buttonStyle(.plain)
-            .padding(3)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 7))
-            .overlay {
-                RoundedRectangle(cornerRadius: 7).strokeBorder(palette.line, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-
+        HStack(spacing: 10) {
+            Text(monthTitle)
+                .font(reading.heading)
+                .foregroundStyle(palette.ink)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
+
             DatePicker("跳到日期", selection: $selected, displayedComponents: .date)
                 .labelsHidden()
                 .datePickerStyle(.compact)
                 .controlSize(.small)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
 
-            Button {
+            PeriodNavigator(palette: palette, label: "今天", previous: "上个月", next: "下个月") { offset in
+                if let date = calendar.calendar.date(byAdding: .month, value: offset, to: selected) {
+                    selected = date
+                }
+            } reset: {
                 selected = .now
                 today = selected
-            } label: {
-                Text("今天")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.accent)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(palette.blueWash, in: RoundedRectangle(cornerRadius: 5))
             }
-            .buttonStyle(.plain)
         }
-    }
-
-    private func monthArrow(_ symbol: String, title: String, offset: Int) -> some View {
-        Button {
-            if let date = calendar.calendar.date(byAdding: .month, value: offset, to: selected) {
-                selected = date
-            }
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                .frame(width: 27, height: 28)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel(title)
-        .help(title)
     }
 
     private func monthGrid(deadlinesByDay: [String: [PlanDeadline]]) -> some View {
@@ -147,7 +121,7 @@ struct MonthCalendarView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
                     Text("\(calendar.calendar.component(.day, from: date))")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: reading.size, weight: isSelected || isToday ? .bold : .medium, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(isToday || isSelected ? palette.accent : inMonth ? palette.ink : palette.muted)
                     if isToday {
@@ -156,22 +130,22 @@ struct MonthCalendarView: View {
                     Spacer(minLength: 0)
                 }
                 Spacer(minLength: 0)
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     if tasks > 0 {
-                        Label("\(tasks)", systemImage: "checklist")
-                            .foregroundStyle(palette.accent)
+                        dayCount(tasks, symbol: "checklist", color: palette.accent)
                     }
                     if deadlines > 0 {
-                        Label("\(deadlines)", systemImage: "clock")
-                            .foregroundStyle(palette.warning)
+                        dayCount(deadlines, symbol: "clock", color: palette.warning)
                     }
                 }
                 .font(.system(size: 10, weight: .medium))
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
             }
-            .padding(6)
+            .padding(.vertical, 6)
+            .padding(.horizontal, 5)
             .frame(maxWidth: .infinity)
-            .frame(height: 48, alignment: .topLeading)
+            .frame(height: 50 + (reading.size - 15) * 3, alignment: .topLeading)
             .background(isSelected ? palette.blueWash : inMonth ? palette.surface : palette.subtle)
             .overlay {
                 if isSelected {
@@ -187,13 +161,21 @@ struct MonthCalendarView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
+    private func dayCount(_ count: Int, symbol: String, color: Color) -> some View {
+        HStack(spacing: 2) {
+            Image(systemName: symbol)
+            Text("\(count)").monospacedDigit()
+        }
+        .foregroundStyle(color)
+    }
+
     private func details(deadlines: [PlanDeadline]) -> some View {
         let tasks = store.plan[.day(selectedKey)]
         let goals = store.plan[.goal(calendar.dayKey(calendar.weekStart(for: selected)))]
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(calendar.shortDate(selected))
-                    .font(.system(size: 24, weight: .semibold))
+                .font(.system(size: reading.size + 6, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(palette.ink)
                     .accessibilityAddTraits(.isHeader)
@@ -216,6 +198,7 @@ struct MonthCalendarView: View {
                         ForEach(deadlines.sorted { $0.dueAt < $1.dueAt }) { item in
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(item.title)
+                                    .lineSpacing(reading.lineGap)
                                     .strikethrough(item.isDone)
                                     .foregroundStyle(item.isDone ? palette.muted : palette.ink)
                                 Text(item.dueAt.formatted(.dateTime.hour().minute().locale(Locale(identifier: "zh_CN"))))
@@ -227,32 +210,34 @@ struct MonthCalendarView: View {
                 }
                 taskSection("当天待办", icon: "checklist", tasks: tasks)
                 if !goals.isEmpty {
-                    taskSection("所在周目标", icon: "flag", tasks: goals)
+                    taskSection("所在周目标", icon: "flag", tasks: goals, isGoal: true)
                 }
             }
-            .font(.system(size: 14))
+            .font(reading.body)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(14)
         .modifier(BoardCard(palette: palette))
     }
 
-    private func taskSection(_ title: String, icon: String, tasks: [PlanTask]) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+    private func taskSection(_ title: String, icon: String, tasks: [PlanTask], isGoal: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: reading.rowInset + 4) {
             section(title, icon: icon)
             if tasks.isEmpty {
                 Text("暂无待办").foregroundStyle(palette.muted)
             }
             ForEach(tasks) { task in
-                Label {
+                HStack(alignment: .top, spacing: 7) {
+                    TaskMark(status: task.status, palette: palette, isGoal: isGoal)
+                        .padding(.top, 1)
                     Text(task.title)
                         .strikethrough(task.isDone)
+                        .lineSpacing(reading.lineGap)
                         .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: task.isDone ? "checkmark.square" : "square")
-                        .foregroundStyle(task.isDone ? palette.accent : palette.muted)
+                        .foregroundStyle(task.isDone ? palette.muted : palette.ink)
+                    Spacer(minLength: 0)
                 }
-                .foregroundStyle(task.isDone ? palette.muted : palette.ink)
+                .accessibilityElement(children: .combine)
             }
         }
     }

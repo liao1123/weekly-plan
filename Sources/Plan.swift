@@ -2,7 +2,7 @@ import Combine
 import Darwin
 import Foundation
 
-enum PlanSlot: Equatable {
+enum PlanSlot: Hashable {
     case goal(String)
     case day(String)
 }
@@ -11,6 +11,14 @@ enum PlanTaskStatus: Equatable {
     case pending
     case completed
     case incomplete
+
+    var label: String {
+        switch self {
+        case .pending: "待办"
+        case .completed: "已完成"
+        case .incomplete: "未完成"
+        }
+    }
 
     var next: Self {
         switch self {
@@ -88,6 +96,34 @@ struct PlanIdea: Codable, Equatable, Identifiable {
         createdAt = .now
         self.title = title
     }
+
+    func matches(status filter: IdeaStatus?, query: String) -> Bool {
+        guard filter == nil || status == filter else { return false }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || title.localizedStandardContains(term)
+            || verificationPlan.localizedStandardContains(term)
+            || verificationResult.localizedStandardContains(term)
+    }
+}
+
+// Keep the match visible, even when it falls near the end of a long paragraph.
+func matchingExcerpt(in text: String, term: String) -> String? {
+    guard !term.isEmpty, let match = text.localizedStandardRange(of: term) else { return nil }
+    let start = text[..<match.lowerBound].suffix(12).startIndex
+    let excerpt = text[start...].prefix(140).replacingOccurrences(of: "\n", with: " ")
+    return start == text.startIndex ? excerpt : "…" + excerpt
+}
+
+struct PlanMemo: Codable, Equatable, Identifiable {
+    let id: UUID
+    let createdAt: Date
+    var text: String
+
+    init(text: String) {
+        id = UUID()
+        createdAt = .now
+        self.text = text
+    }
 }
 
 struct DeadlineCountdown {
@@ -114,6 +150,7 @@ struct Plan: Codable, Equatable {
     private var notes: [String: String]?
     private var deadlines: [PlanDeadline]?
     private var ideas: [PlanIdea]?
+    private var memos: [PlanMemo]?
 
     var deadlineItems: [PlanDeadline] {
         get { deadlines ?? [] }
@@ -130,6 +167,11 @@ struct Plan: Codable, Equatable {
     var ideaItems: [PlanIdea] {
         get { ideas ?? [] }
         set { ideas = newValue.isEmpty ? nil : newValue }
+    }
+
+    var memoItems: [PlanMemo] {
+        get { memos ?? [] }
+        set { memos = newValue.isEmpty ? nil : newValue }
     }
 
     subscript(slot: PlanSlot) -> [PlanTask] {
@@ -218,17 +260,23 @@ final class PlanStore: ObservableObject {
         }
     }
 
+    func dismissSaveError() {
+        if isReady { errorMessage = nil }
+    }
+
     func save(_ text: String, in slot: PlanSlot, editing id: UUID?) -> Bool {
         let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return false }
-        return update(slot) { tasks in
-            if let id {
-                guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
-                tasks[index].title = title
-            } else {
-                tasks.append(PlanTask(title: title))
-            }
+        guard let id else {
+            return update(slot) { $0.append(PlanTask(title: title)) }
         }
+        guard let task = plan[slot].first(where: { $0.id == id }) else {
+            errorMessage = "这条任务已被删除。"
+            return false
+        }
+        var edited = task
+        edited.title = title
+        return replace(task, with: edited, in: \.[slot], label: "任务")
     }
 
     func toggle(_ id: UUID, in slot: PlanSlot) {
@@ -249,9 +297,8 @@ final class PlanStore: ObservableObject {
 
     @discardableResult
     func remove(_ id: UUID, in slot: PlanSlot) -> Bool {
-        update(slot) { tasks in
-            tasks.removeAll(where: { $0.id == id })
-        }
+        guard let task = plan[slot].first(where: { $0.id == id }) else { return false }
+        return replace(task, with: nil, in: \.[slot], label: "任务")
     }
 
     func saveDeadline(
@@ -261,19 +308,22 @@ final class PlanStore: ObservableObject {
         guard !title.isEmpty else { return false }
         if let link, PlanDeadline.webLink(link.absoluteString) == nil { return false }
         let minute = Calendar.current.dateInterval(of: .minute, for: dueAt)?.start ?? dueAt
-        return updateDeadlines { deadlines in
-            if let id {
-                guard let index = deadlines.firstIndex(where: { $0.id == id }) else { return }
-                deadlines[index].title = title
-                deadlines[index].dueAt = minute
-                deadlines[index].countdownEnabled = showsCountdown
-                deadlines[index].link = link
-            } else {
-                deadlines.append(PlanDeadline(
-                    title: title, dueAt: minute, countdownEnabled: showsCountdown, link: link
-                ))
-            }
+        guard let id else {
+            let deadline = PlanDeadline(
+                title: title, dueAt: minute, countdownEnabled: showsCountdown, link: link
+            )
+            return updateDeadlines { $0.append(deadline) }
         }
+        guard let deadline = plan.deadlineItems.first(where: { $0.id == id }) else {
+            errorMessage = "这条截止事项已被删除。"
+            return false
+        }
+        var edited = deadline
+        edited.title = title
+        edited.dueAt = minute
+        edited.countdownEnabled = showsCountdown
+        edited.link = link
+        return replace(deadline, with: edited, in: \.deadlineItems, label: "截止事项")
     }
 
     func toggleDeadline(_ id: UUID) {
@@ -285,23 +335,29 @@ final class PlanStore: ObservableObject {
     }
 
     func removeDeadline(_ id: UUID) -> Bool {
-        updateDeadlines { $0.removeAll { $0.id == id } }
+        guard let original = plan.deadlineItems.first(where: { $0.id == id }) else { return false }
+        return replace(original, with: nil, in: \.deadlineItems, label: "截止事项")
     }
 
-    func addIdea(_ text: String) -> Bool {
+    func addIdea(_ text: String, details: PlanIdea? = nil) -> Bool {
         let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return false }
-        let idea = PlanIdea(title: title)
+        var idea = PlanIdea(title: title)
+        if let details {
+            idea.status = details.status
+            idea.verificationPlan = details.verificationPlan
+            idea.verificationResult = details.verificationResult
+        }
         return save { $0.ideaItems.append(idea) }
     }
 
-    func moveIdea(_ id: UUID, to targetID: UUID, matching status: IdeaStatus? = nil) -> Bool {
+    func moveIdea(_ id: UUID, to targetID: UUID, matching status: IdeaStatus? = nil, query: String = "") -> Bool {
         guard id != targetID else { return false }
 
         var moved = false
         let saved = save { plan in
             var items = plan.ideaItems
-            let slots = items.indices.filter { status == nil || items[$0].status == status }
+            let slots = items.indices.filter { items[$0].matches(status: status, query: query) }
             var matchingIdeas = slots.map { items[$0] }
             guard let source = matchingIdeas.firstIndex(where: { $0.id == id }),
                   let target = matchingIdeas.firstIndex(where: { $0.id == targetID }) else { return }
@@ -324,23 +380,55 @@ final class PlanStore: ObservableObject {
         updated.title = idea.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !updated.title.isEmpty, updated.id == original.id else { return false }
 
-        var changedElsewhere = false
-        let saved = save { plan in
-            guard let index = plan.ideaItems.firstIndex(where: { $0.id == idea.id }),
-                  plan.ideaItems[index] == original else {
-                changedElsewhere = true
-                return
-            }
-            plan.ideaItems[index] = updated
-        }
-        if changedElsewhere {
-            errorMessage = "这条 Idea 已更新或删除。请取消编辑后重新打开。"
-        }
-        return saved && !changedElsewhere
+        return replace(original, with: updated, in: \.ideaItems, label: " Idea ")
     }
 
     func removeIdea(_ id: UUID) -> Bool {
-        save { $0.ideaItems.removeAll { $0.id == id } }
+        guard let original = plan.ideaItems.first(where: { $0.id == id }) else { return false }
+        return removeIdea(original)
+    }
+
+    func removeIdea(_ original: PlanIdea) -> Bool {
+        replace(original, with: nil, in: \.ideaItems, label: " Idea ")
+    }
+
+    func addMemo(_ text: String) -> PlanMemo? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let memo = PlanMemo(text: text)
+        return save { $0.memoItems.append(memo) } ? memo : nil
+    }
+
+    func saveMemo(_ text: String, replacing original: PlanMemo) -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        var edited = original
+        edited.text = text
+        return replace(original, with: edited, in: \.memoItems, label: "随记")
+    }
+
+    func removeMemo(_ original: PlanMemo) -> Bool {
+        replace(original, with: nil, in: \.memoItems, label: "随记")
+    }
+
+    // Compare against the copy read under the disk lock, including edits made in other windows.
+    private func replace<Item: Identifiable & Equatable>(
+        _ original: Item, with replacement: Item?,
+        in items: WritableKeyPath<Plan, [Item]>, label: String
+    ) -> Bool {
+        var conflict = false
+        let saved = save { plan in
+            guard let index = plan[keyPath: items].firstIndex(where: { $0.id == original.id }),
+                  plan[keyPath: items][index] == original else {
+                conflict = true
+                return
+            }
+            if let replacement {
+                plan[keyPath: items][index] = replacement
+            } else {
+                plan[keyPath: items].remove(at: index)
+            }
+        }
+        if conflict { errorMessage = "这条\(label)已在别处修改或删除，请重新打开。" }
+        return saved && !conflict
     }
 
     private func updateDeadlines(_ change: (inout [PlanDeadline]) -> Void) -> Bool {

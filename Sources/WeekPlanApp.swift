@@ -16,6 +16,7 @@ struct WeekPlanApp {
 
 @MainActor
 private final class WeekPlanDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "记录"
     private let frameName = "WeekPlanPanel"
     private let ideaFrameName = "WeekPlanIdeaWindow"
     private let pinnedKey = "WeekPlanPinned"
@@ -52,7 +53,7 @@ private final class WeekPlanDelegate: NSObject, NSApplicationDelegate, NSMenuDel
                            width: size.width, height: size.height)
         mainWindow = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable],
                               backing: .buffered, defer: false)
-        mainWindow.title = "周计划"
+        mainWindow.title = appName
         mainWindow.titleVisibility = .hidden
         mainWindow.titlebarSeparatorStyle = .none
         mainWindow.isReleasedWhenClosed = false
@@ -60,7 +61,7 @@ private final class WeekPlanDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         mainWindow.level = pinned ? .floating : .normal
         mainWindow.collectionBehavior = [.moveToActiveSpace, .ignoresCycle]
         mainWindow.contentMinSize = minSize
-        mainWindow.contentView = NSHostingView(rootView: BoardView(store: store))
+        mainWindow.contentView = NSHostingView(rootView: BoardView(store: store).modifier(ReadingPreferences()))
         mainWindow.setFrameUsingName(frameName)
         mainWindow.setFrameAutosaveName(frameName)
     }
@@ -77,7 +78,7 @@ private final class WeekPlanDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         window.level = mainWindow.level
         window.collectionBehavior = [.moveToActiveSpace]
         window.contentMinSize = NSSize(width: 360, height: 310)
-        window.contentView = NSHostingView(rootView: IdeaBoard(store: store))
+        window.contentView = NSHostingView(rootView: IdeaBoard(store: store).modifier(ReadingPreferences()))
         window.center()
         window.setFrameUsingName(ideaFrameName)
         window.setFrameAutosaveName(ideaFrameName)
@@ -87,7 +88,7 @@ private final class WeekPlanDelegate: NSObject, NSApplicationDelegate, NSMenuDel
     private func createEditMenu() {
         let mainMenu = NSMenu()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "退出周计划", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "退出\(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let appMenuItem = NSMenuItem()
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
@@ -109,18 +110,18 @@ private final class WeekPlanDelegate: NSObject, NSApplicationDelegate, NSMenuDel
     private func createStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         guard let button = statusItem.button else { return }
-        let icon = NSImage(systemSymbolName: "calendar", accessibilityDescription: "周计划")
+        let icon = NSImage(systemSymbolName: "calendar", accessibilityDescription: appName)
         icon?.isTemplate = true
         button.image = icon
-        button.toolTip = "周计划（左键打开，右键显示菜单）"
+        button.toolTip = "\(appName)（左键打开，右键显示菜单）"
         button.target = self
         button.action = #selector(showMainWindow)
 
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
-        menu.addItem(item("显示周计划", action: #selector(showMainWindow)))
-        hideItem = item("隐藏周计划", action: #selector(hideMainWindow))
+        menu.addItem(item("显示\(appName)", action: #selector(showMainWindow)))
+        hideItem = item("隐藏\(appName)", action: #selector(hideMainWindow))
         menu.addItem(hideItem)
         menu.addItem(item("打开 Idea", action: #selector(showIdeas)))
         pinItem = item("保持置顶", action: #selector(togglePinned))
@@ -129,7 +130,7 @@ private final class WeekPlanDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         loginItem = item("登录时打开", action: #selector(toggleLoginItem))
         menu.addItem(loginItem)
         menu.addItem(.separator())
-        menu.addItem(item("退出周计划", action: #selector(quit)))
+        menu.addItem(item("退出\(appName)", action: #selector(quit)))
         button.menu = menu
     }
 
