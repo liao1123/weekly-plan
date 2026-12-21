@@ -296,9 +296,8 @@ final class PlanStore: ObservableObject {
     }
 
     @discardableResult
-    func remove(_ id: UUID, in slot: PlanSlot) -> Bool {
-        guard let task = plan[slot].first(where: { $0.id == id }) else { return false }
-        return replace(task, with: nil, in: \.[slot], label: "任务")
+    func remove(_ original: PlanTask, in slot: PlanSlot) -> Bool {
+        replace(original, with: nil, in: \.[slot], label: "任务")
     }
 
     func saveDeadline(

@@ -1,6 +1,6 @@
 # 记录
 
-**[下载「记录」1.4.21 · macOS 通用预览版 ZIP](https://github.com/liao1123/weekly-plan/releases/download/v1.4.21/WeeklyPlan-v1.4.21-macOS-universal-preview.zip)** · [版本说明](https://github.com/liao1123/weekly-plan/releases/tag/v1.4.21)
+**[下载「记录」1.4.22 · macOS 通用预览版 ZIP](https://github.com/liao1123/weekly-plan/releases/download/v1.4.22/WeeklyPlan-v1.4.22-macOS-universal-preview.zip)** · [版本说明](https://github.com/liao1123/weekly-plan/releases/tag/v1.4.22)
 
 「记录」（原名「周计划」）是一款原生 macOS 应用。用周表和月历安排工作，用 DDL 跟踪截止日期，在 Idea 里验证想法，也可以写一条随记。支持 macOS 14 及以上的 Apple 芯片和 Intel Mac。
 
@@ -15,7 +15,8 @@
 ### 周计划与月计划
 
 - 点「今天」定位到当天待办，点「本周」回到本周顶部。周目标和每日安排分别显示完成进度。点「本周目标」可收起或展开，拖动日期列右侧的分隔线可调整列宽，应用会记住列宽。
-- 点每行右侧的「＋」添加周目标或待办。单击文字可在末尾续写，回车保存。双击进入详细编辑，可按 `⌘↩` 保存或点「删除」并确认。
+- 点「＋」添加周目标或待办。单击文字可在末尾续写，回车保存。双击进入详细编辑，可按 `⌘↩` 保存或点「删除」并确认。
+- 点周目标或每日待办右侧的垃圾桶，核对弹窗中的任务内容后，点「删除周目标」或「删除待办」即可单独删除这一条。续写时也可以点垃圾桶，选「取消」会保留刚输入的文字。
 - 点每日待办左边的方框，按空框（待办）、绿勾（已完成）、红叉（未完成）的顺序循环切换。已完成的文字会划横线，隔天不会自动变成红叉。
 - 月计划用左右箭头翻月，也可以直接选日期。日期格标出待办和 DDL 数量。当天详情沿用周表的三种状态，点「打开所在周」可回到周表并定位到这一天。
 
@@ -35,16 +36,16 @@
 
 ## 安装与升级
 
-1. 在 [GitHub Releases](https://github.com/liao1123/weekly-plan/releases/tag/v1.4.21) 的 Assets 中下载 `WeeklyPlan-v1.4.21-macOS-universal-preview.zip`。安装 App 无需 Xcode。标有 Source code 的压缩包供开发者使用。
+1. 在 [GitHub Releases](https://github.com/liao1123/weekly-plan/releases/tag/v1.4.22) 的 Assets 中下载 `WeeklyPlan-v1.4.22-macOS-universal-preview.zip`。安装 App 无需 Xcode。标有 Source code 的压缩包供开发者使用。
 2. 升级前保存编辑，从状态栏右键菜单退出旧版。解压 ZIP，将「记录.app」拖进「应用程序」。从「周计划.app」升级时，请使用新名称打开应用，避免两个版本同时运行。
 3. 首次打开「记录.app」后，从 Mac 顶部状态栏的日历图标进入。应用会沿用旧版的本机数据和设置。
 
-1.4.21 预览包使用临时签名，未经 Apple 公证。macOS 可能会提示无法验证开发者。请核对来源与文件校验值，参阅 [Apple 的打开应用说明](https://support.apple.com/zh-cn/102445)。
+1.4.22 预览包使用临时签名，未经 Apple 公证。macOS 可能会提示无法验证开发者。请核对来源与文件校验值，参阅 [Apple 的打开应用说明](https://support.apple.com/zh-cn/102445)。
 
-可在终端运行 `shasum -a 256 ~/Downloads/WeeklyPlan-v1.4.21-macOS-universal-preview.zip`，核对本次发布的 ZIP 的 SHA-256。
+可在终端运行 `shasum -a 256 ~/Downloads/WeeklyPlan-v1.4.22-macOS-universal-preview.zip`，核对本次发布的 ZIP 的 SHA-256。
 
 ```text
-52f440fb487208e02ab6090cc44d2ee5f0f496418903966b687c5bad2e4fa1c9
+adafee0dcb30bafbe0ddf8d7df0af8e60835f2867abd6182471946b235042850
 ```
 
 ## 本机构建

@@ -71,13 +71,14 @@ struct QA {
         precondition(withNotes[day] == reloaded.plan[day] && withNotes[goal] == reloaded.plan[goal])
         precondition(withNotes.deadlineItems.isEmpty)
 
+        let selectedTask = withNotes[day][0]
         simulateFailure = true
-        precondition(!store.remove(taskID, in: day))
+        precondition(!store.remove(selectedTask, in: day))
         precondition(store.plan[day].count == 1 && store.errorMessage != nil)
         let stillSaved = try disk.read()
         precondition(stillSaved == withNotes && store.plan == withNotes)
         simulateFailure = false
-        precondition(store.remove(taskID, in: day))
+        precondition(store.remove(selectedTask, in: day))
         let afterDelete = try disk.read()
         precondition(afterDelete[day].isEmpty && afterDelete[goal].count == 1)
 
@@ -199,7 +200,38 @@ struct QA {
 
         try verifyIdeaOrdering(in: folder)
         try verifyEditConflicts(in: folder)
-        print("PASS: calendar, legacy plans, deadlines, Idea filtering and ordering, memos, and concurrent edits")
+        try verifyTaskDeletion(in: folder)
+        print("PASS: calendar, legacy plans, task deletion, deadlines, Idea filtering and ordering, memos, and concurrent edits")
+    }
+
+    private static func verifyTaskDeletion(in folder: URL) throws {
+        let disk = PlanDisk(file: folder.appending(path: "task-deletion.json"))
+        let goal = PlanSlot.goal("2026-06-01")
+        let day = PlanSlot.day("2026-06-01")
+        let nextDay = PlanSlot.day("2026-06-02")
+        let store = PlanStore(disk: { disk })
+        for slot in [goal, day, day, nextDay] {
+            precondition(store.save("核对清单", in: slot, editing: nil))
+        }
+        let before = store.plan
+        let selected = before[day][1]
+        precondition(store.remove(selected, in: day))
+        var expected = before
+        expected[day] = [before[day][0]]
+        precondition(store.plan == expected)
+        precondition(store.remove(before[goal][0], in: goal))
+        expected[goal] = []
+        precondition(PlanStore(disk: { disk }).plan == expected)
+
+        // The row shown in a confirmation dialog may change while it is open.
+        let pending = expected[day][0]
+        let other = PlanStore(disk: { disk })
+        precondition(other.save("更新后的清单", in: day, editing: pending.id))
+        precondition(!store.remove(pending, in: day))
+        precondition(store.plan == other.plan && store.errorMessage != nil)
+        precondition(!store.remove(pending, in: day))
+        let after = try disk.read()
+        precondition(after == other.plan && after[nextDay] == before[nextDay])
     }
 
     private static func verifyEditConflicts(in folder: URL) throws {
@@ -217,7 +249,7 @@ struct QA {
         precondition(first.removeDeadline(deadline.id))
         precondition(!second.saveDeadline("旧标题", dueAt: .now, showsCountdown: false, editing: deadline.id))
         precondition(second.plan.deadlineItems.isEmpty && second.errorMessage != nil)
-        precondition(first.remove(task.id, in: slot))
+        precondition(first.remove(first.plan[slot][0], in: slot))
         precondition(!second.save("失效编辑", in: slot, editing: task.id))
         let after = try disk.read()
         precondition(after[slot].isEmpty && after.deadlineItems.isEmpty)

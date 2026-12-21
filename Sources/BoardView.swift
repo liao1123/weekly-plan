@@ -14,6 +14,7 @@ struct BoardView: View {
     @State private var openedSections: Set<BoardSection> = []
     @State private var goalsCollapsed = false
     @State private var draft: Draft?
+    @State private var pendingDeletion: TaskDeletion?
     @State private var dailyWidth: CGFloat = 522
     @GestureState private var dateColumnDrag: CGFloat?
     @AppStorage("WeekPlanDateColumnShare") private var dateColumnShare = 0.07
@@ -145,6 +146,22 @@ struct BoardView: View {
                     if let id { proxy.scrollTo(id) }
                 }
             }
+        }
+        .alert("删除这条任务？", isPresented: Binding(
+            get: { pendingDeletion != nil },
+            set: { if !$0 { pendingDeletion = nil } }
+        ), presenting: pendingDeletion) { selection in
+            Button(selection.label, role: .destructive) {
+                guard store.remove(selection.task, in: selection.slot) else { return }
+                // Leave other drafts, including a conflicting copy of this task, intact.
+                if draft?.slot == selection.slot, draft?.taskID == selection.task.id,
+                   draft?.original?.title == selection.task.title {
+                    draft = nil
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { selection in
+            Text(verbatim: selection.preview)
         }
     }
 
@@ -387,7 +404,7 @@ struct BoardView: View {
                     if draft.mode == .inline {
                         inlineEditor(draft, task: task)
                     } else {
-                        editor(draft)
+                        editor(draft, task: task)
                     }
                 } else {
                     taskRow(task, slot: slot)
@@ -441,8 +458,17 @@ struct BoardView: View {
                 .accessibilityAction { write() }
                 .accessibilityAction(named: Text("详细编辑"), editDetails)
                 .help("单击续写，双击详细编辑")
+
+            deleteButton(for: task, in: slot)
         }
         .buttonStyle(.plain)
+    }
+
+    private func deleteButton(for task: PlanTask, in slot: PlanSlot) -> some View {
+        let selection = TaskDeletion(task: task, slot: slot)
+        return TaskDeleteButton(selection: selection, palette: palette) {
+            pendingDeletion = selection
+        }
     }
 
     @ViewBuilder
@@ -478,6 +504,8 @@ struct BoardView: View {
             InlineTaskEditor(
                 text: draftText(for: active),
                 onSave: {
+                    // Opening the alert can move focus out of the inline editor.
+                    guard pendingDeletion == nil else { return }
                     if draft?.id == active.id, draft?.mode == .inline { _ = finishEditing() }
                 },
                 onCancel: {
@@ -497,6 +525,9 @@ struct BoardView: View {
                     .allowsHitTesting(false)
             }
             .help("回车保存，双击详细编辑")
+
+            deleteButton(for: task, in: active.slot)
+                .padding(.leading, 3)
         }
         .buttonStyle(.plain)
         .id(active.id)
@@ -509,7 +540,7 @@ struct BoardView: View {
         )
     }
 
-    private func editor(_ active: Draft, saveCopy: Bool = false) -> some View {
+    private func editor(_ active: Draft, task: PlanTask? = nil, saveCopy: Bool = false) -> some View {
         DraftEditor(
             text: draftText(for: active),
             palette: palette,
@@ -518,8 +549,8 @@ struct BoardView: View {
             saveLabel: saveCopy ? "另存为新任务" : active.taskID == nil ? "添加" : "保存",
             onSave: { _ = finishEditing(saveCopy: saveCopy) },
             onCancel: { draft = nil },
-            onDelete: saveCopy ? nil : active.taskID.map { id in
-                { if store.remove(id, in: active.slot) { draft = nil } }
+            onDelete: task.map { task in
+                { pendingDeletion = TaskDeletion(task: task, slot: active.slot) }
             }
         )
         .id(active.id)
@@ -634,6 +665,46 @@ private struct Draft: Identifiable {
     }
 }
 
+private struct TaskDeletion {
+    let task: PlanTask
+    let slot: PlanSlot
+
+    var label: String {
+        switch slot {
+        case .goal: "删除周目标"
+        case .day: "删除待办"
+        }
+    }
+
+    var preview: String {
+        let title = task.title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return title.count > 80 ? String(title.prefix(80)) + "…" : title
+    }
+}
+
+private struct TaskDeleteButton: View {
+    @Environment(\.readingStyle) private var reading
+    @State private var hovering = false
+    let selection: TaskDeletion
+    let palette: BoardPalette
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "trash")
+                .font(.system(size: 13))
+                .foregroundStyle(hovering ? palette.warning : palette.muted)
+                .frame(width: 23, height: 23)
+                .background(hovering ? palette.warning.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .frame(width: 28, height: max(28, reading.size * 1.3 + reading.rowInset * 2))
+                .contentShape(Rectangle())
+        }
+        .onHover { hovering = $0 }
+        .help(selection.label)
+        .accessibilityLabel("\(selection.label)：\(selection.task.title)")
+    }
+}
+
 private struct DateColumnWidth {
     private static let dateMinimum: CGFloat = 82
     private static let tasksMinimum: CGFloat = 210
@@ -684,7 +755,6 @@ private struct DraftEditor: View {
     @Environment(\.readingStyle) private var reading
     @Binding var text: String
     @FocusState private var focused: Bool
-    @State private var confirmDelete = false
     let palette: BoardPalette
     let placeholder: String
     let fieldLabel: String
@@ -706,12 +776,9 @@ private struct DraftEditor: View {
 
             HStack(spacing: 10) {
                 if let onDelete {
-                    Button("删除", role: .destructive) { confirmDelete = true }
+                    Button("删除", role: .destructive, action: onDelete)
                         .buttonStyle(.plain)
                         .foregroundStyle(palette.warning)
-                        .confirmationDialog("删除这条任务？", isPresented: $confirmDelete, titleVisibility: .visible) {
-                            Button("删除任务", role: .destructive, action: onDelete)
-                        }
                 }
                 Spacer()
                 Button("取消", action: onCancel)
